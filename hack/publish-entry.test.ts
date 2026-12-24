@@ -112,9 +112,26 @@ describe('standalone Knowledge candidates', () => {
     expect(renderEntry(template, '0.3.0', `sha256:${'c'.repeat(64)}`, later)).toEqual(later)
   })
 
-  test('blocks the stable stream and mistyped opt-ins even after a recorded candidate', () => {
+  test('promotes only the accepted digest, without changing the default or the original candidate', () => {
+    const accepted = 'sha256:665d45cf3b00d2e21fc344489a5200d87ca3670b1616de1b3c9eebd2ba09abfe'
+    const old = renderEntry(template, '0.3.5', nextDigest)
+    const prior = renderEntry(template, first, accepted, old)
+    const stable = renderEntry(template, '0.4.0', accepted, prior)
+    expect(stable.versions.slice(0, -1)).toEqual(prior.versions)
+    expect(stable.versions.at(-1)).toEqual({ name: '0.4.0', stream: 'pinned-0.4.0', default: false, served: true, images: prior.versions.at(-1)!.images })
+    for (const key of [web, postgres]) {
+      const map = JSON.parse(document(stable).metadata.annotations[key]!)
+      expect(map['0.4.0']).toEqual(map[first])
+    }
+    expect(renderEntry(template, '0.4.0', accepted, stable)).toEqual(stable)
+    expect(() => renderEntry(template, '0.4.0', digest, prior)).toThrow('stable publication is blocked')
+    expect(() => renderEntry(template, '0.4.0', accepted, old)).toThrow('accepted Knowledge candidate')
+    expect(() => renderEntry(template, '0.4.0', accepted, renderEntry(template, first, digest, old))).toThrow('accepted Knowledge candidate')
+  })
+
+  test('blocks unapproved stable versions and mistyped opt-ins even after a recorded candidate', () => {
     const stored = renderEntry(template, first, digest)
-    for (const version of ['0.4.0', '0.4.1', '0.4.0-rc.1', '0.4.0-ink', '0.4.0-ink.0', '0.4.0-ink.1.extra', '0.4.1-ink.1', '0.5.0-ink.1']) {
+    for (const version of ['0.4.1', '0.4.0-rc.1', '0.4.0-ink', '0.4.0-ink.0', '0.4.0-ink.1.extra', '0.4.1-ink.1', '0.5.0-ink.1']) {
       expect(() => validateVersion(version)).toThrow('stable publication is blocked')
       expect(() => renderEntry(template, version, digest, stored)).toThrow('stable publication is blocked')
     }

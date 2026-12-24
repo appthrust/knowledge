@@ -8,6 +8,18 @@ import { loadListing, type Listing, type MediaBlob, uploadMedia, validateListing
 const catalogRepository = 'ghcr.io/appthrust/catalog'
 const imageRepository = 'ghcr.io/appthrust/knowledge'
 const candidatePattern = /^0\.4\.0-ink\.[1-9]\d*$/
+// Promotion is an approval of this immutable index, not of future builds
+// from the tag, a mutable image tag, or the newest candidate in a stream.
+const promotion = {
+  version: '0.4.0',
+  source: '0.4.0-ink.1',
+  digest: 'sha256:665d45cf3b00d2e21fc344489a5200d87ca3670b1616de1b3c9eebd2ba09abfe',
+}
+
+function standaloneStream(version: string): string | undefined {
+  if (version === promotion.version) return `pinned-${version}`
+  if (candidatePattern.test(version)) return `candidate-${version}`
+}
 const standaloneWebAI = 'platform.appthrust.io/standalone-web-ai-v1'
 const projectPostgreSQL = 'platform.appthrust.io/project-postgresql-v1'
 const sharedHTTP = 'platform.appthrust.io/shared-http-v1'
@@ -51,13 +63,16 @@ export function validateVersion(version: string): void {
   }
   // The tag is the opt-in. Never let a mistyped ink tag or an unproven
   // stable release fall through to the ordinary default-changing path.
-  if ((version.startsWith('0.4.') || /-ink(?:\.|$)/i.test(version)) && !candidatePattern.test(version)) {
-    throw new Error('the 0.4 stream and ink tags allow only 0.4.0-ink.N candidates (N is a positive integer); stable publication is blocked')
+  if ((version.startsWith('0.4.') || /-ink(?:\.|$)/i.test(version)) && !standaloneStream(version)) {
+    throw new Error('only the approved 0.4.0 promotion and 0.4.0-ink.N candidates are supported; other stable publication is blocked')
   }
 }
 
 export function validateRelease(version: string, digest: string): void {
   validateVersion(version)
+  if (version === promotion.version && digest !== promotion.digest) {
+    throw new Error('stable publication is blocked for any digest other than the accepted candidate')
+  }
   if (!digestPattern.test(digest) || digest === `sha256:${'0'.repeat(64)}`) {
     throw new Error('digest must be a non-placeholder sha256 image index digest')
   }
@@ -90,7 +105,7 @@ function readHistory(entry: Pick<CatalogEntry, 'definitionYAML' | 'versions'>) {
   const definition = parseDefinition(entry.definitionYAML)
   const web = declaration(definition, standaloneWebAI)
   const databases = declaration(definition, projectPostgreSQL)
-  if (Object.keys(declaration(definition, sharedHTTP)).some(name => candidatePattern.test(name))) {
+  if (Object.keys(declaration(definition, sharedHTTP)).some(name => standaloneStream(name))) {
     throw new Error('standalone candidates cannot enroll in Shared HTTP')
   }
   const indexed = new Map(entry.versions.map(v => [v.name, v]))
@@ -104,13 +119,14 @@ function readHistory(entry: Pick<CatalogEntry, 'definitionYAML' | 'versions'>) {
       throw new Error(`catalog and definition disagree for version ${v.name}`)
     }
     indexed.delete(v.name)
-    if (!candidatePattern.test(v.name)) {
-      if (v.stream.startsWith('candidate-0.4.0-ink.')) throw new Error(`version ${v.name} occupies a reserved candidate stream`)
+    const stream = standaloneStream(v.name)
+    if (!stream) {
+      if (v.stream.startsWith('candidate-0.4.0-ink.') || v.stream === standaloneStream(promotion.version)) throw new Error(`version ${v.name} occupies a reserved candidate stream`)
       continue
     }
     const image = v.images.web
     if (!image?.startsWith(`${imageRepository}@`) || Object.keys(v.images).length !== 1 ||
-      v.default !== false || v.served !== true || v.stream !== `candidate-${v.name}` ||
+      v.default !== false || v.served !== true || v.stream !== stream ||
       web[v.name] !== image || !isDeepStrictEqual(databases[v.name], databaseRequirement(image))) {
       throw new Error(`missing or conflicting standalone enrollment for ${v.name}; cannot retrofit an existing version`)
     }
@@ -118,6 +134,9 @@ function readHistory(entry: Pick<CatalogEntry, 'definitionYAML' | 'versions'>) {
     candidates++
   }
   if (indexed.size) throw new Error('catalog versions missing from definition')
+  if (web[promotion.version] && web[promotion.source] !== web[promotion.version]) {
+    throw new Error('stable Knowledge must retain its accepted candidate')
+  }
   if (Object.keys(web).length !== candidates || Object.keys(databases).length !== candidates) {
     throw new Error('standalone and PostgreSQL declarations must refer only to recorded candidates')
   }
@@ -129,7 +148,7 @@ export function renderEntry(template: string, version: string, digest: string, p
   if (previous && previous.slug !== 'knowledge') throw new Error('previous entry must have slug knowledge')
   const definition = parseDefinition(template)
   if ([standaloneWebAI, projectPostgreSQL, sharedHTTP].some(key => definition.metadata.annotations?.[key] !== undefined) ||
-    definition.spec.versions.some(v => candidatePattern.test(v.name) || v.stream.startsWith('candidate-0.4.0-ink.'))) {
+    definition.spec.versions.some(v => standaloneStream(v.name) || v.stream.startsWith('candidate-0.4.0-ink.'))) {
     throw new Error('standalone enrollment belongs to the publisher, not the catalog floor')
   }
 
@@ -150,13 +169,16 @@ export function renderEntry(template: string, version: string, digest: string, p
     versions.set(stored.name, stored)
   }
   const image = `${imageRepository}@${digest}`
+  if (version === promotion.version && history?.web[promotion.source] !== image) {
+    throw new Error('the accepted Knowledge candidate is missing or has a different image')
+  }
   const existing = versions.get(version)
   if (existing && (existing.images.web !== image || Object.keys(existing.images).length !== 1)) {
     throw new Error(`version ${version} already has different immutable images`)
   }
   if (!existing) {
-    const candidate = candidatePattern.test(version)
-    if (candidate) {
+    const stream = standaloneStream(version)
+    if (stream) {
       const web = history?.web ?? {}
       const databases = history?.databases ?? {}
       web[version] = image
@@ -172,9 +194,9 @@ export function renderEntry(template: string, version: string, digest: string, p
     versions.set(version, {
       name: version,
       images: { web: image },
-      stream: candidate ? `candidate-${version}` : version.split('.').slice(0, 2).join('.'),
+      stream: stream ?? version.split('.').slice(0, 2).join('.'),
       served: true,
-      default: !candidate,
+      default: !stream,
     })
   }
   definition.spec.versions = [...versions.values()]
@@ -215,7 +237,8 @@ export function catalogContainsRelease(index: unknown, version: string, digest: 
   const matches = versions.filter(v => v?.name === version)
   const pin = matches[0]
   if (matches.length !== 1 || pin?.images?.web !== `${imageRepository}@${digest}` || Object.keys(pin.images).length !== 1) return false
-  return !candidatePattern.test(version) || (pin.default === false && pin.stream === `candidate-${version}` &&
+  const stream = standaloneStream(version)
+  return !stream || (pin.default === false && pin.stream === stream &&
     versions.filter(v => v?.default === true).length === 1)
 }
 
@@ -245,7 +268,7 @@ async function publishedRelease(version: string, digest: string, deadline: numbe
   if (!catalogContainsRelease(index, version, digest)) return false
   // The index pins the document but does not itself carry the enrollments.
   const knowledge = index.entries.find((entry: { slug: string }) => entry.slug === 'knowledge')
-  if (knowledge.versions.some((v: CatalogVersion) => candidatePattern.test(v.name))) {
+  if (knowledge.versions.some((v: CatalogVersion) => standaloneStream(v.name))) {
     const document = manifest.layers.find((item: { annotations?: Record<string, string> }) =>
       item.annotations?.['org.opencontainers.image.title'] === 'definitions/knowledge.yaml')
     if (document?.mediaType !== 'application/yaml' || !digestPattern.test(document.digest) ||
@@ -385,7 +408,12 @@ async function main(): Promise<void> {
   if (subcommand === 'validate-version' || subcommand === 'recorded') {
     if (!values.version || values.digest !== undefined) throw new Error(`usage: bun hack/publish-entry.ts ${subcommand} --version <semver>`)
     validateVersion(values.version)
-    if (subcommand === 'validate-version') return
+    if (subcommand === 'validate-version') {
+      if (values.version === promotion.version && process.env.GITHUB_OUTPUT) {
+        await appendFile(process.env.GITHUB_OUTPUT, `source=${promotion.source}\naccepted=${promotion.digest}\n`)
+      }
+      return
+    }
     const token = process.env.CLOUD_CATALOG_ADMIN_TOKEN
     if (!token) throw new Error('CLOUD_CATALOG_ADMIN_TOKEN is required')
     const baseURL = (process.env.CLOUD_API_URL ?? 'https://api.appthrust.com').replace(/\/$/, '')

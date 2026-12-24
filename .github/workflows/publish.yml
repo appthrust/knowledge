@@ -46,7 +46,28 @@ jobs:
           version="${TAG#v}"
           bun hack/publish-entry.ts validate-version --version "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Verify the accepted candidate and tag its exact index
+        if: steps.release.outputs.accepted != ''
+        env:
+          CANDIDATE: ${{ steps.release.outputs.source }}
+          VERSION: ${{ steps.release.outputs.version }}
+          DIGEST: ${{ steps.release.outputs.accepted }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/appthrust/knowledge
+          test "$(oras resolve "$image:$CANDIDATE")" = "$DIGEST"
+          cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/appthrust/knowledge/.github/workflows/publish.yml@refs/tags/v$CANDIDATE" \
+            "$image@$DIGEST" >/dev/null
+          bun hack/publish-entry.ts await --version "$CANDIDATE" --digest "$DIGEST"
+          tags="$(oras repo tags "$image")"
+          if grep -Fxq "$VERSION" <<<"$tags"; then
+            test "$(oras resolve "$image:$VERSION")" = "$DIGEST"
+          else
+            oras tag "$image@$DIGEST" "$VERSION"
+          fi
       - name: Build and push both architectures
+        if: steps.release.outputs.accepted == ''
         env:
           VERSION: ${{ steps.release.outputs.version }}
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,10 +84,15 @@ jobs:
         id: image
         env:
           VERSION: ${{ steps.release.outputs.version }}
+          ACCEPTED: ${{ steps.release.outputs.accepted }}
         run: |
           digest="$(oras resolve "ghcr.io/appthrust/knowledge:$VERSION")"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          test "$digest" = "$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/knowledge-image.json")"
+          expected="$ACCEPTED"
+          if [[ -z "$expected" ]]; then
+            expected="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/knowledge-image.json")"
+          fi
+          test "$digest" = "$expected"
           cosign sign --yes "ghcr.io/appthrust/knowledge@$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Submit the catalog snapshot

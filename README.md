@@ -189,7 +189,14 @@ NODE_AUTH_TOKEN="$(gh auth token)" docker build --platform linux/amd64 \
 
 ## Release
 
-The **0.4 stream is candidate-only**. The opt-in is an exact tag of the form
+**0.4.0 is an opt-in stable release for new installations.** Select version
+`0.4.0` and pin it during installation. It reuses the exact signed
+`0.4.0-ink.1` image without rebuilding. The workflow verifies the candidate
+signature and catalog, tags that digest and signs it for the stable tag.
+Its isolated `pinned-0.4.0` stream leaves the default on `0.3.5`.
+The image's build labels continue to identify the original candidate build.
+
+Candidate publication requires an exact tag of the form
 `v0.4.0-ink.N`, where `N` is a positive integer without leading zeros. Check
 the bare version offline before tagging; this command neither builds nor
 publishes anything:
@@ -201,10 +208,9 @@ bun hack/publish-entry.ts validate-version --version 0.4.0-ink.1
 Only push an authorized candidate tag. It adds a served, non-default pin in
 its own `candidate-<version>` stream. A retry must reuse the exact image
 digest. Neither a tag nor a signed catalog entry proves installation or AI
-behavior. The publisher blocks `v0.4.0`, other `v0.4.*` tags outside this
-pattern, and ink tags in other streams. There is no stable promotion command.
+behavior. Other 0.4 releases require a separate approval and digest pin.
 
-Select the candidate explicitly for a **new, pinned, login-required**
+Select the standalone version explicitly for a **new, pinned, login-required**
 Marketplace installation on a Platform that supports both signed declarations
 below. It installs no embedding service, legacy gateway or Shared HTTP sidecar,
 and grants no implicit Gateway access. Connect the optional Project AI Gateway

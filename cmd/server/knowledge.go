@@ -25,6 +25,9 @@ const storeOpenTimeout = 30 * time.Second
 
 var storeRetryInitial = time.Second
 
+// Set by the publisher, not by editable Project environment variables.
+var standaloneBuild = "false"
+
 type knowledgeRuntime struct {
 	*pending.Handler
 	embedding *domain.Embedder
@@ -59,6 +62,17 @@ func runtimeOptions(projectID string) (api.Options, error) {
 	options.LLM, err = domain.LLMFromEnv(projectID)
 	if err != nil {
 		return options, err
+	}
+	if standaloneBuild == "true" {
+		if os.Getenv("KNOWLEDGE_LLM_MODE") != "synthetic-responses" || os.Getenv("PLATFORM_OIDC_ISSUER") == "" {
+			return options, errors.New("standalone Knowledge requires synthetic-responses and a configured OIDC issuer")
+		}
+		if options.Embedding.Provider != "hashing" {
+			return options, errors.New("standalone Knowledge requires the local hashing index")
+		}
+		options.LocalOnly = true
+		options.NotionToken, options.EsaToken = "", ""
+		return options, nil
 	}
 	if options.LLM != nil && options.LLM.UsesResponses() && os.Getenv("PLATFORM_OIDC_ISSUER") == "" {
 		return options, errors.New("the application AI Gateway requires a configured OIDC issuer")
@@ -167,14 +181,20 @@ func knowledgeHandler(upstreamURL, projectID string) (*knowledgeRuntime, func(),
 				return nil, err
 			}
 		}
-		stopWorker, err := api.StartWorker(database, options)
-		if err != nil {
-			_ = database.Close()
-			return nil, err
+		// Standalone documents are indexed synchronously. A polling importer
+		// would keep the serverless database awake with no jobs to consume.
+		var closer io.Closer = database
+		if !options.LocalOnly {
+			stopWorker, err := api.StartWorker(database, options)
+			if err != nil {
+				_ = database.Close()
+				return nil, err
+			}
+			closer = &workerStore{Store: database, stop: stopWorker}
 		}
 		knowledge.database.Store(database)
 		knowledge.Swap(api.New(database, auth, platformclient.New(upstreamURL, projectID, platformclient.WithHTTPClient(auth.HTTPClient())), options))
-		return &workerStore{Store: database, stop: stopWorker}, nil
+		return closer, nil
 	})
 	return knowledge, stop, nil
 }

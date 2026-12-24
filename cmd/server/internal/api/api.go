@@ -18,6 +18,7 @@ import (
 
 type Options struct {
 	ProjectID   string
+	LocalOnly   bool // Standalone index, including while the optional AI key is absent.
 	Embedding   *domain.Embedder
 	LLM         *domain.LLM
 	Notion      *domain.Notion

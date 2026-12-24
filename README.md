@@ -128,18 +128,27 @@ The server and all of its internal packages live in `cmd/server/`. It requires
 `github.com/appthrust/appserver-go v0.2.0` without a replacement or platform
 checkout. PostgreSQL with pgvector stores Knowledge data; configure
 `KNOWLEDGE_DATABASE_URL` (or `DATABASE_URL`) and the `PLATFORM_*` identity and API
-settings before running a real integration. `KNOWLEDGE_EMBEDDING_URL` and
-`KNOWLEDGE_LLM_URL` are supplied by the catalog's automatic `embedding` and
-`ai-gateway` dependencies. The access-key audience remains `knowledge`.
+settings before running a real integration. Unmarked catalog versions keep
+their automatic `embedding` and `ai-gateway` dependencies, which supply
+`KNOWLEDGE_EMBEDDING_URL` and `KNOWLEDGE_LLM_URL`. The standalone candidate
+does not use either dependency. The access-key audience remains `knowledge`.
 
 ### Using the Project AI Gateway with fictional documents
 
 For a dedicated, login-required test installation containing **only fictional
-documents and questions**, set `KNOWLEDGE_LLM_MODE=synthetic-responses` on the
-server. Do not connect real data sources: the model may process inputs abroad.
-This mode is an operator opt-in, not a content classifier. A configured OIDC
-issuer and a signed-in Project member are required for Ask, query expansion
-and reranking. Knowledge access keys still support ordinary search.
+documents and questions**, use `KNOWLEDGE_LLM_MODE=synthetic-responses`.
+The standalone Marketplace candidate requires this mode, a configured OIDC
+issuer and local hashing even without an AI connection. The publisher fixes
+these restrictions in the image; changing environment settings cannot enable
+imports. Ordinary builds retain their existing search and import options.
+The mode is not a content classifier. The model may process inputs abroad.
+On the candidate, add fictional documents manually only. Notion and esa
+source creation and sync are disabled, and no polling worker runs.
+
+The Project must already allow connections to its Dashboard for membership
+checks. A configured OIDC issuer and a signed-in Project member are required
+for Ask, query expansion and reranking. Knowledge access keys still support
+ordinary search. Search uses built-in hashing even when AI is disconnected.
 
 Connect the published Web component to the Project AI Gateway and select
 `global.amazon.ergo-1.0`. Release supplies the Project-local `OPENAI_BASE_URL`,
@@ -151,9 +160,9 @@ application and model, not the individual user.
 Ask streams citations and answer text as before. If there are no visible
 excerpts within the prompt budget, Ask reports that it cannot answer without
 calling the model. Disconnecting the Web component disables the AI features
-but leaves ordinary search available. Keep the mode set when disconnecting:
-unsetting it selects the existing Chat Completions integration through
-`KNOWLEDGE_LLM_URL`, independently of the Web connection.
+but leaves ordinary search available. Keep the mode set when disconnecting.
+The legacy Chat Completions integration through `KNOWLEDGE_LLM_URL` is not
+a fallback for a standalone installation.
 
 From the repository root:
 
@@ -180,8 +189,31 @@ NODE_AUTH_TOKEN="$(gh auth token)" docker build --platform linux/amd64 \
 
 ## Release
 
-Once the bootstrap prerequisites below are complete, create and push a new
-SemVer tag, starting with `v0.2.0` (the existing catalog floor owns `0.1.0`):
+The **0.4 stream is candidate-only**. The opt-in is an exact tag of the form
+`v0.4.0-ink.N`, where `N` is a positive integer without leading zeros. Check
+the bare version offline before tagging; this command neither builds nor
+publishes anything:
+
+```sh
+bun hack/publish-entry.ts validate-version --version 0.4.0-ink.1
+```
+
+Only push an authorized candidate tag. It adds a served, non-default pin in
+its own `candidate-<version>` stream. A retry must reuse the exact image
+digest. Neither a tag nor a signed catalog entry proves installation or AI
+behavior. The publisher blocks `v0.4.0`, other `v0.4.*` tags outside this
+pattern, and ink tags in other streams. There is no stable promotion command.
+
+Select the candidate explicitly for a **new, pinned, login-required**
+Marketplace installation on a Platform that supports both signed declarations
+below. It installs no embedding service, legacy gateway or Shared HTTP sidecar,
+and grants no implicit Gateway access. Connect the optional Project AI Gateway
+separately as described above. Do not upgrade an existing installation or
+reuse its database for this test.
+
+For ordinary releases outside this stream, once the bootstrap prerequisites
+below are complete, push a new SemVer tag. The first independent release was
+`v0.2.0` (the existing catalog floor owns `0.1.0`):
 
 ```sh
 git tag v0.2.0
@@ -226,7 +258,9 @@ Cloud's workflow requires its own `CLOUD_CATALOG_API_URL` repository variable an
 `await` requires no Cloud admin token. Dispatch is not success: every 15 seconds
 for at most 10 minutes it fetches layer 0 (`index.json`) of
 `ghcr.io/appthrust/catalog:latest` through ORAS, checks its digest, and requires
-the exact Knowledge version and image digest. Before succeeding it verifies
+the exact Knowledge version and image digest. When candidates are present,
+it also checks the digest-pinned Knowledge definition against the index,
+including the candidate streams and both declarations. Before succeeding it verifies
 that immutable catalog's signature against issuer
 `https://token.actions.githubusercontent.com` and identity
 `https://github.com/appthrust/cloud/.github/workflows/catalog-publish.yml@refs/heads/main`.
@@ -239,10 +273,15 @@ needs them too.
 - `catalog/entry.yaml` is the complete ApplicationStackDefinition. Its versions
   section is the publisher's append point, not an image tag substitution.
 - The seed `0.1.0` retains its original
-  `ghcr.io/appthrust/platform/knowledge@sha256:...` image. All subsequent versions
-  use `ghcr.io/appthrust/knowledge@sha256:<index-digest>`, `stream: <major.minor>`,
-  `served: true`, and `default: true`. Earlier versions stay served with their
-  defaults cleared. The definition and top-level catalog versions agree.
+  `ghcr.io/appthrust/platform/knowledge@sha256:...` image. Subsequent versions use
+  `ghcr.io/appthrust/knowledge@sha256:<index-digest>`. A new ordinary release
+  uses `stream: <major.minor>` and becomes the sole default. Candidates and
+  retries leave the existing default unchanged.
+- Each candidate binds that same Web image to both
+  `platform.appthrust.io/standalone-web-ai-v1` and the `database` slot in
+  `platform.appthrust.io/project-postgresql-v1`. The minimum logical storage
+  is 1 GiB; Project policy selects the provider. Later releases preserve both
+  declarations. Do not add them to the seed or retrofit an existing version.
 - A version's images are immutable. Repeating the same version/digest is
   idempotent; attempting to replace its digest fails. The release workflow
   serializes Knowledge writers to protect its read/merge/PUT sequence.

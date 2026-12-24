@@ -14,6 +14,7 @@ import { messages } from '../copy'
 import { routeTree } from './pages'
 
 type RenderOptions = {
+  externalSourcesDisabled?: boolean
   platformManaged?: boolean
   esaConnectionError?: boolean
   llm?: boolean
@@ -23,7 +24,7 @@ type RenderOptions = {
   /** After the first syncs finish, esa syncs again (halfway through) and Notion waits behind it. */
   syncInFlight?: boolean
 }
-async function renderRoute(path: string, language: 'ja' | 'en', { platformManaged = false, esaConnectionError = false, llm = true, embedding, backfill = false, syncInFlight = false }: RenderOptions = {}) {
+async function renderRoute(path: string, language: 'ja' | 'en', { externalSourcesDisabled, platformManaged = false, esaConnectionError = false, llm = true, embedding, backfill = false, syncInFlight = false }: RenderOptions = {}) {
   let now = Date.parse('2026-10-15T00:00:00Z')
   const handle = createMockKnowledge({ platformManaged, esaPlatformManaged: platformManaged, esaConnectionError, llm, backfill, clock: () => now })
   const api = createKnowledgeApi((input, init) => handle(new Request(new URL(input, 'http://knowledge.test'), init)))
@@ -46,7 +47,7 @@ async function renderRoute(path: string, language: 'ja' | 'en', { platformManage
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(collectionsQuery.queryKey, await api.collections.list())
   const config = await api.config()
-  client.setQueryData(configQuery.queryKey, { ...config, embedding: embedding ?? config.embedding })
+  client.setQueryData(configQuery.queryKey, { ...config, externalSourcesDisabled, embedding: embedding ?? config.embedding })
   client.setQueryData(releaseQuery.queryKey, await api.release())
   client.setQueryData(documentsQuery('handbook').queryKey, await api.documents.list('handbook'))
   client.setQueryData(sourcesQuery.queryKey, await api.sources.list())
@@ -59,6 +60,15 @@ async function renderRoute(path: string, language: 'ja' | 'en', { platformManage
 }
 
 describe('Knowledge route screens with mock API data', () => {
+  test('standalone installations never request provider tokens or offer sync, even on a direct link', async () => {
+    for (const language of ['en', 'ja'] as const) {
+      const html = await renderRoute('/sources', language, { externalSourcesDisabled: true })
+      expect(html).toContain(language === 'ja' ? '外部サービスからの取り込みは無効' : 'External imports are disabled')
+      expect(html).not.toContain('type="password"')
+      expect(html).not.toContain('docs-team')
+      expect(html).not.toContain('href="/sources"')
+    }
+  })
   test('header carries the app switcher in the current language', async () => {
     expect(await renderRoute('/', 'en')).toContain('aria-label="Switch app"')
     expect(await renderRoute('/', 'ja')).toContain('aria-label="アプリを切り替える"')

@@ -24,12 +24,13 @@ export function Shell({ children }: { children: ReactNode }) {
         <Link to="/" activeOptions={{ exact: true }}>{t('knowledge.search')}</Link>
         <Link to="/collections">{t('knowledge.collections')}</Link>
         <Link to="/documents">{t('knowledge.documents')}</Link>
-        <Link to="/sources">{t('knowledge.sources')}</Link>
+        {config.data && !config.data.externalSourcesDisabled && <Link to="/sources">{t('knowledge.sources')}</Link>}
       </nav>
     </header>
     <BackfillBanner />
     <main id="main" tabIndex={-1}>
       <QueryFeedback pending={config.isPending} error={config.error} retry={config.refetch} />
+      {config.data?.externalSourcesDisabled && <p className="notice info">{t('knowledge.fictionalOnly')}</p>}
       {children}
     </main>
     <footer>

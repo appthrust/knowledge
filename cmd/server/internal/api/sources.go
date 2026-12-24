@@ -47,6 +47,9 @@ func (a *API) source(s *request) (any, error) {
 	return a.sourceView(out), err
 }
 func (a *API) putSource(s *request) (any, error) {
+	if a.options.LocalOnly {
+		return nil, httpx.Fail(http.StatusForbidden, "external_sources_disabled", "Only manual fictional documents are supported in this installation")
+	}
 	var input struct {
 		Type       string `json:"type"`
 		Collection string `json:"collection"`
@@ -117,6 +120,9 @@ func providerName(sourceType string) string {
 	return sourceType
 }
 func (a *API) sync(s *request) (any, error) {
+	if a.options.LocalOnly {
+		return nil, httpx.Fail(http.StatusForbidden, "external_sources_disabled", "Only manual fictional documents are supported in this installation")
+	}
 	var job domain.IngestJob
 	err := a.store.Do(s.r.Context(), true, func(tx *store.Tx) error {
 		source, err := tx.Source(s.r.PathValue("id"))

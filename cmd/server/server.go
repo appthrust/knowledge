@@ -70,10 +70,11 @@ func newHandler(staticDir, upstreamURL, projectID string, knowledge http.Handler
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"projectId": projectID, "publicUrl": os.Getenv("KNOWLEDGE_PUBLIC_URL"),
-			"embedding": embedding,
-			"llm":       llm,
-			"notion":    map[string]bool{"platformManaged": options.NotionToken != ""},
-			"esa":       map[string]bool{"platformManaged": options.EsaToken != ""},
+			"externalSourcesDisabled": options.LocalOnly,
+			"embedding":               embedding,
+			"llm":                     llm,
+			"notion":                  map[string]bool{"platformManaged": options.NotionToken != ""},
+			"esa":                     map[string]bool{"platformManaged": options.EsaToken != ""},
 		})
 	})
 	mux.Handle("GET /launcher", launcher.NewHandler(catalog, authenticator.Authenticate))

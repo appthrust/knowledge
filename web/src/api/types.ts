@@ -2,6 +2,7 @@
 export type EmbeddingBackfill = { pending: number; state: 'idle' | 'queued' | 'running' | 'failed' }
 export type Config = {
   projectId: string
+  externalSourcesDisabled?: boolean
   publicUrl: string
   embedding: { provider: string; source: string; dimensions: number; backfill: EmbeddingBackfill }
   llm: { configured: boolean; provider?: string }

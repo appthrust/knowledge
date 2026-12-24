@@ -8,6 +8,8 @@ export const messages = defineDashboardMessages({
   'knowledge.collections': { defaultMessage: 'Collections', translations: { ja: 'コレクション' } },
   'knowledge.documents': { defaultMessage: 'Documents', translations: { ja: 'ドキュメント' } },
   'knowledge.sources': { defaultMessage: 'Sources', translations: { ja: 'ソース' } },
+  'knowledge.fictionalOnly': { defaultMessage: 'Use fictional documents and questions only. AI requests may be processed abroad.', translations: { ja: '架空の文書と質問だけを使ってください。AI への送信内容は国外で処理されることがあります。' } },
+  'knowledge.manualOnly': { defaultMessage: 'External imports are disabled. Add fictional text on the Documents page.', translations: { ja: '外部サービスからの取り込みは無効です。「ドキュメント」で架空の文書を追加してください。' } },
   'knowledge.search': { defaultMessage: 'Search playground', translations: { ja: '検索プレイグラウンド' } },
   'knowledge.collection': { defaultMessage: 'Collection', translations: { ja: 'コレクション' } },
   'knowledge.collectionsHelp': { defaultMessage: 'Organize documents and choose which groups can discover them.', translations: { ja: 'ドキュメントをまとめて、検索できるグループを設定します。' } },

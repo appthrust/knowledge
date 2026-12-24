@@ -49,6 +49,50 @@ func cleanEnv(t *testing.T) {
 	}
 }
 
+func TestStandaloneUsesOnlyLocalIndexAndNoSourceCredentials(t *testing.T) {
+	cleanEnv(t)
+	original := standaloneBuild
+	t.Cleanup(func() { standaloneBuild = original })
+	standaloneBuild = "true"
+	_, missing := runtimeOptions("pj-test")
+	require.ErrorContains(t, missing, "synthetic-responses")
+	t.Setenv("KNOWLEDGE_LLM_MODE", "synthetic-responses")
+	t.Setenv("KNOWLEDGE_NOTION_TOKEN", "synthetic")
+	t.Setenv("KNOWLEDGE_ESA_TOKEN", "synthetic")
+	_, err := runtimeOptions("pj-test")
+	require.ErrorContains(t, err, "OIDC issuer")
+	issuer := pgtest.NewOIDCIssuer(t)
+	t.Setenv("PLATFORM_OIDC_ISSUER", issuer.Server.URL)
+	t.Setenv("PLATFORM_OIDC_ISSUER_CA_PEM", issuer.CAPEM)
+	t.Setenv("KNOWLEDGE_OIDC_AUDIENCES", "appthrust-platform-api")
+	t.Setenv("KNOWLEDGE_EMBEDDING_URL", "https://legacy.example.com")
+	_, err = runtimeOptions("pj-test")
+	require.ErrorContains(t, err, "local hashing index")
+	t.Setenv("KNOWLEDGE_EMBEDDING_PROVIDER", "hashing")
+	options, err := runtimeOptions("pj-test")
+	require.NoError(t, err)
+	require.True(t, options.LocalOnly)
+	require.Empty(t, options.NotionToken)
+	require.Empty(t, options.EsaToken)
+	require.Nil(t, options.LLM)
+	h, err := newHandler(t.TempDir(), "http://127.0.0.1:1", "pj-test", nil, nil)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/config", nil))
+	require.Contains(t, w.Body.String(), `"externalSourcesDisabled":true`)
+	t.Setenv("KNOWLEDGE_LLM_MODE", "")
+	_, err = runtimeOptions("pj-test")
+	require.ErrorContains(t, err, "synthetic-responses")
+	standaloneBuild = "false"
+	t.Setenv("KNOWLEDGE_LLM_MODE", "synthetic-responses")
+	t.Setenv("KNOWLEDGE_EMBEDDING_PROVIDER", "")
+	options, err = runtimeOptions("pj-test")
+	require.NoError(t, err)
+	require.False(t, options.LocalOnly)
+	require.Equal(t, "embedding", options.Embedding.Source)
+	require.Equal(t, "synthetic", options.NotionToken)
+}
+
 func TestResponsesRequiresOIDCAndKeepsCredentialsPrivate(t *testing.T) {
 	cleanEnv(t)
 	t.Setenv("KNOWLEDGE_LLM_MODE", "synthetic-responses")

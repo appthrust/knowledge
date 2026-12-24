@@ -44,8 +44,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}"
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
-          test "${#version}" -le 63
+          bun hack/publish-entry.ts validate-version --version "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build and push both architectures
         env:
@@ -54,6 +53,7 @@ jobs:
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --tag "ghcr.io/appthrust/knowledge:$VERSION" \
+            --build-arg "KNOWLEDGE_STANDALONE=${{ startsWith(steps.release.outputs.version, '0.4.0-ink.') }}" \
             --label "org.opencontainers.image.source=https://github.com/appthrust/knowledge" \
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \

@@ -17,6 +17,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestStandaloneRefusesExternalImportsEvenWhenDisconnected(t *testing.T) {
+	db, options, _, platform, _ := fixture(t)
+	auth, err := identity.New(identity.Trust{})
+	require.NoError(t, err)
+	h := New(db, auth, platform, options)
+	source := createEsaSource(t, h)
+	options.LocalOnly = true
+	h = New(db, auth, platform, options)
+	for _, tc := range []struct{ path, body string }{
+		{"/sources", `{"type":"notion","collection":"manual","config":{"token":"synthetic"}}`},
+		{"/sources/" + source.ID + "/sync", `{}`},
+	} {
+		w := call(t, h, "POST", tc.path, tc.body, jwt("admin"))
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Contains(t, w.Body.String(), "external_sources_disabled")
+	}
+	w := call(t, h, "POST", "/documents", `{"collection":"manual","title":"Fictional","content":"Travel deadline"}`, jwt("admin"))
+	require.Equal(t, http.StatusOK, w.Code)
+	w = call(t, h, "POST", "/search", `{"query":"deadline"}`, jwt("admin"))
+	require.Contains(t, w.Body.String(), `"title":"Fictional"`)
+}
+
 func TestResponsesAnswer(t *testing.T) {
 	db, options, keyAuth, adminClient, assertion := fixture(t)
 	issuer := pgtest.NewOIDCIssuer(t)

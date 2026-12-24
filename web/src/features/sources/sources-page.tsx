@@ -8,6 +8,16 @@ import { CollectionSelect, ErrorNotice, Field, formText, PageHeading, QueryFeedb
 
 export function SourcesPage() {
   const { t } = useText()
+  const config = useQuery(configQuery)
+  if (!config.data) return null // The shell owns loading and retry.
+  if (config.data.externalSourcesDisabled) {
+    return <PageHeading title={t('knowledge.sources')}>{t('knowledge.manualOnly')}</PageHeading>
+  }
+  return <ExternalSources />
+}
+
+function ExternalSources() {
+  const { t } = useText()
   const client = useQueryClient()
   const [selected, setSelected] = useState('')
   const [type, setType] = useState<SourceType>('notion')

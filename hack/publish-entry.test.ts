@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { YAML } from 'bun'
-import { catalogContainsRelease, renderEntry, submitEntry } from './publish-entry'
+import { catalogContainsRelease, renderEntry, submitEntry, validateVersion, type CatalogEntry } from './publish-entry'
 
 const template = await Bun.file(new URL('../catalog/entry.yaml', import.meta.url)).text()
 const digest = `sha256:${'a'.repeat(64)}`
@@ -58,6 +58,122 @@ describe('renderEntry', () => {
   })
 })
 
+describe('standalone Knowledge candidates', () => {
+  const first = '0.4.0-ink.1'
+  const second = '0.4.0-ink.2'
+  const web = 'platform.appthrust.io/standalone-web-ai-v1'
+  const postgres = 'platform.appthrust.io/project-postgresql-v1'
+  const image = `ghcr.io/appthrust/knowledge@${digest}`
+  const nextImage = `ghcr.io/appthrust/knowledge@${nextDigest}`
+
+  function document(entry: CatalogEntry) {
+    return YAML.parse(entry.definitionYAML) as {
+      metadata: { annotations: Record<string, string> }
+      spec: { versions: CatalogEntry['versions'] }
+    }
+  }
+
+  test('opts in a served pin without changing the seed default or the shared definition', () => {
+    const entry = renderEntry(template, first, digest)
+    const floor = YAML.parse(template) as { spec: { versions: CatalogEntry['versions'] } }
+    expect(entry.versions).toEqual([...floor.spec.versions, {
+      name: first, images: { web: image }, stream: `candidate-${first}`, default: false, served: true,
+    }])
+    const definition = document(entry)
+    expect(definition.spec).toEqual({ ...floor.spec, versions: entry.versions })
+    expect(definition.metadata.annotations).toEqual({
+      [web]: JSON.stringify({ [first]: image }),
+      [postgres]: JSON.stringify({ [first]: { database: { image, minimumLogicalStorageBytes: 1073741824 } } }),
+    })
+    expect(renderEntry(template, first, digest, entry)).toEqual(entry)
+    expect(() => renderEntry(template, first, nextDigest, entry)).toThrow('different immutable images')
+  })
+
+  test('preserves the stored default, both pins, and their streams across tags and replays', () => {
+    const ordinary = renderEntry(template, '0.3.0', `sha256:${'c'.repeat(64)}`)
+    const one = renderEntry(template, first, digest, ordinary)
+    // The published index carries no served field. The document remains authoritative for it.
+    const indexed = one.versions.map(({ served, ...version }) => version)
+    const two = renderEntry(template, second, nextDigest, { ...one, versions: indexed })
+    expect(two.versions.filter(v => v.default).map(v => v.name)).toEqual(['0.3.0'])
+    expect(two.versions.slice(-2).map(v => v.stream)).toEqual([`candidate-${first}`, `candidate-${second}`])
+    const annotations = document(two).metadata.annotations
+    expect(JSON.parse(annotations[web]!)).toEqual({ [first]: image, [second]: nextImage })
+    expect(JSON.parse(annotations[postgres]!)).toEqual({
+      [first]: { database: { image, minimumLogicalStorageBytes: 1073741824 } },
+      [second]: { database: { image: nextImage, minimumLogicalStorageBytes: 1073741824 } },
+    })
+    const later = renderEntry(template, '0.3.1', `sha256:${'d'.repeat(64)}`, two)
+    expect(later.versions.filter(v => v.default).map(v => v.name)).toEqual(['0.3.1'])
+    expect(later.versions.slice(2, 4)).toEqual(two.versions.slice(2))
+    expect(document(later).metadata.annotations).toEqual(annotations)
+    expect(document(later).spec.versions).toEqual(later.versions)
+    expect(renderEntry(template, first, digest, later)).toEqual(later)
+    expect(renderEntry(template, '0.3.0', `sha256:${'c'.repeat(64)}`, later)).toEqual(later)
+  })
+
+  test('blocks the stable stream and mistyped opt-ins even after a recorded candidate', () => {
+    const stored = renderEntry(template, first, digest)
+    for (const version of ['0.4.0', '0.4.1', '0.4.0-rc.1', '0.4.0-ink', '0.4.0-ink.0', '0.4.0-ink.1.extra', '0.4.1-ink.1', '0.5.0-ink.1']) {
+      expect(() => validateVersion(version)).toThrow('stable publication is blocked')
+      expect(() => renderEntry(template, version, digest, stored)).toThrow('stable publication is blocked')
+    }
+  })
+
+  test('never retrofits a version or rewrites conflicting signed history for another release', () => {
+    const stored = renderEntry(template, first, digest)
+    const definition = document(stored)
+    const pins = definition.metadata.annotations
+    const conflicts: Record<string, string>[] = [
+      {},
+      { [web]: pins[web]! },
+      { ...pins, [web]: JSON.stringify({ [first]: nextImage }) },
+      { ...pins, [postgres]: JSON.stringify({ [first]: { database: { image, minimumLogicalStorageBytes: 1 } } }) },
+      { ...pins, [web]: JSON.stringify({ [first]: image, [second]: nextImage }) },
+      { ...pins, [web]: `{"${first}":"${nextImage}","${first}":"${image}"}` },
+      { ...pins, 'platform.appthrust.io/shared-http-v1': JSON.stringify({ [first]: { web: { image, mode: 'client', background: 'none' } } }) },
+    ]
+    for (const annotations of conflicts) {
+      definition.metadata.annotations = annotations
+      const conflicting = { ...stored, definitionYAML: YAML.stringify(definition) }
+      const reason = /cannot retrofit|recorded candidates|invalid platform\.appthrust\.io|Shared HTTP/
+      expect(() => renderEntry(template, first, digest, conflicting)).toThrow(reason)
+      expect(() => renderEntry(template, '0.3.1', nextDigest, conflicting)).toThrow(reason)
+    }
+    expect(() => renderEntry(stored.definitionYAML, second, nextDigest)).toThrow('catalog floor')
+  })
+
+  test('fails closed on disagreements, missing defaults and occupied streams', () => {
+    const stored = renderEntry(template, '0.3.0', digest)
+    const definition = document(stored)
+    const current = definition.spec.versions[1]!
+    current.default = false
+    expect(() => renderEntry(template, first, nextDigest, { ...stored, definitionYAML: YAML.stringify(definition) }))
+      .toThrow('catalog and definition disagree')
+    const update = () => renderEntry(template, first, nextDigest, {
+      ...stored, versions: definition.spec.versions, definitionYAML: YAML.stringify(definition),
+    })
+    expect(update).toThrow('exactly one default')
+    current.default = true
+    current.stream = `candidate-${first}`
+    expect(update).toThrow('reserved candidate stream')
+  })
+
+  test('readback cannot mistake an ordinary or promoted image for a candidate', () => {
+    const entry = renderEntry(template, first, digest)
+    const index = { schemaVersion: 1, entries: [entry] }
+    expect(catalogContainsRelease(index, first, digest)).toBe(true)
+    entry.versions[0]!.default = false
+    expect(catalogContainsRelease(index, first, digest)).toBe(false)
+    entry.versions[1]!.default = true
+    expect(catalogContainsRelease(index, first, digest)).toBe(false)
+    entry.versions[0]!.default = true
+    entry.versions[1]!.default = false
+    entry.versions[1]!.stream = '0.4'
+    expect(catalogContainsRelease(index, first, digest)).toBe(false)
+  })
+})
+
 test('catalog readback requires the exact slug, version and image digest', () => {
   const entry = renderEntry(template, '0.2.0', digest)
   expect(catalogContainsRelease({ schemaVersion: 1, entries: [entry] }, '0.2.0', digest)).toBe(true)
@@ -68,6 +184,21 @@ test('catalog readback requires the exact slug, version and image digest', () =>
 })
 
 describe('submitEntry', () => {
+  test('does not contact Cloud for a blocked stable tag or write after a conflicting candidate read', async () => {
+    const candidate = '0.4.0-ink.1'
+    const prior = renderEntry(template, candidate, digest)
+    const fetcher = mock(async (_url: string, init: RequestInit) => {
+      expect(init.method).toBe('GET')
+      return Response.json({ data: [prior] })
+    })
+    await expect(submitEntry(template, '0.4.0', digest, 'https://catalog.example', 'test', fetcher))
+      .rejects.toThrow('stable publication is blocked')
+    expect(fetcher).not.toHaveBeenCalled()
+    await expect(submitEntry(template, candidate, nextDigest, 'https://catalog.example', 'test', fetcher))
+      .rejects.toThrow('different immutable images')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
   for (const [status, state] of [[202, 'queued'], [200, 'snapshot']] as const) {
     test(`returns the ${state} snapshot without polling when publication returns ${status}`, async () => {
       const fetcher = mock(async (url: string, init: RequestInit) => {

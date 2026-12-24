@@ -136,8 +136,10 @@ func (a *API) search(s *request) (any, error) {
 	if err := validateSearch(&q); err != nil {
 		return nil, err
 	}
-	if (q.Rerank || q.Expand) && a.options.LLM == nil {
-		return nil, httpx.Fail(503, "knowledge_llm_unavailable", "No LLM provider is configured")
+	if q.Rerank || q.Expand {
+		if err := a.requireLLM(s); err != nil {
+			return nil, err
+		}
 	}
 	topK := q.TopK
 	if q.Rerank {
@@ -182,11 +184,21 @@ func (a *API) search(s *request) (any, error) {
 	return map[string]any{"hits": hits, "mode": q.Mode, "reranked": q.Rerank, "expanded": formulations, "embedding": map[string]string{"provider": a.options.Embedding.Provider, "source": a.options.Embedding.Source}}, nil
 }
 
-type streamed struct{ failed bool }
+type streamed struct{ failed, noEvidence bool }
+
+func (a *API) requireLLM(s *request) error {
+	if a.options.LLM == nil {
+		return httpx.Fail(503, "knowledge_llm_unavailable", "No LLM provider is configured")
+	}
+	if a.options.LLM.UsesResponses() && !s.scope.User {
+		return httpx.Fail(403, "key_not_permitted", "AI inference requires a signed-in Project member")
+	}
+	return nil
+}
 
 func (a *API) answer(s *request) (any, error) {
-	if a.options.LLM == nil {
-		return nil, httpx.Fail(503, "knowledge_llm_unavailable", "No LLM provider is configured")
+	if err := a.requireLLM(s); err != nil {
+		return nil, err
 	}
 	var input struct {
 		Query       string   `json:"query"`
@@ -203,13 +215,6 @@ func (a *API) answer(s *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, err := a.options.LLM.Start(s.r.Context(), s.r.Header.Get("Authorization"), q.Query, hits)
-	if err != nil {
-		return nil, llmFailure(err, "knowledge_llm_error")
-	}
-	defer response.Body.Close()
-	s.w.Header().Set("Content-Type", "text/event-stream")
-	s.w.Header().Set("X-Accel-Buffering", "no")
 	emit := func(event string, payload any) error {
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -220,13 +225,28 @@ func (a *API) answer(s *request) (any, error) {
 		}
 		return http.NewResponseController(s.w).Flush()
 	}
-	for _, hit := range hits {
+	llm := a.options.LLM
+	response, err := llm.Start(s.r.Context(), s.r.Header.Get("Authorization"), q.Query, hits)
+	if err != nil {
+		return nil, llmFailure(err, "knowledge_llm_error")
+	}
+	s.w.Header().Set("Content-Type", "text/event-stream")
+	s.w.Header().Set("X-Accel-Buffering", "no")
+	token := func(text string) error { return emit("token", map[string]string{"text": text}) }
+	if response == nil {
+		if token("該当する文書が見つからないため、回答できません。") != nil || emit("done", struct{}{}) != nil {
+			requestlog.SetOutcome(s.r, "stream_failed", "sse_write_failed")
+		}
+		return streamed{noEvidence: true}, nil
+	}
+	defer response.Body.Close()
+	for _, hit := range response.Citations {
 		if err := emit("citation", hit); err != nil {
 			requestlog.SetOutcome(s.r, "stream_failed", "sse_write_failed")
 			return streamed{failed: true}, nil
 		}
 	}
-	err = domain.StreamTokens(response, func(text string) error { return emit("token", map[string]string{"text": text}) })
+	err = llm.StreamTokens(response, token)
 	if err != nil {
 		requestlog.SetOutcome(s.r, "stream_failed", "answer_stream_interrupted")
 		_ = emit("error", map[string]string{"error": "knowledge_llm_error", "message": "The LLM stream did not complete"})

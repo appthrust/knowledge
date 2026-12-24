@@ -63,5 +63,5 @@ func (a *API) authenticate(r *http.Request, management, mutation bool) (domain.S
 	if access.NotMember || (needsWrite && !access.CanCreateApps) {
 		return domain.Scope{}, httpx.Forbidden()
 	}
-	return domain.Scope{Admin: access.IsConsoleAdmin, Groups: principal.Groups}, nil
+	return domain.Scope{User: true, Admin: access.IsConsoleAdmin, Groups: principal.Groups}, nil
 }

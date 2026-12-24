@@ -139,6 +139,7 @@ type EmbeddingConfig struct {
 // Scope is computed only after authenticating a request. Connection capabilities
 // can access public collections; they do not impersonate a Directory group.
 type Scope struct {
+	User   bool
 	Admin  bool
 	Groups []string
 }

@@ -132,6 +132,29 @@ settings before running a real integration. `KNOWLEDGE_EMBEDDING_URL` and
 `KNOWLEDGE_LLM_URL` are supplied by the catalog's automatic `embedding` and
 `ai-gateway` dependencies. The access-key audience remains `knowledge`.
 
+### Using the Project AI Gateway with fictional documents
+
+For a dedicated, login-required test installation containing **only fictional
+documents and questions**, set `KNOWLEDGE_LLM_MODE=synthetic-responses` on the
+server. Do not connect real data sources: the model may process inputs abroad.
+This mode is an operator opt-in, not a content classifier. A configured OIDC
+issuer and a signed-in Project member are required for Ask, query expansion
+and reranking. Knowledge access keys still support ordinary search.
+
+Connect the published Web component to the Project AI Gateway and select
+`global.amazon.ergo-1.0`. Release supplies the Project-local `OPENAI_BASE_URL`,
+the application Virtual Key in `OPENAI_API_KEY` and TLS trust. Do not supply
+a provider key. The server uses `/v1/responses` with `store: false`, without
+forwarding the member's bearer or calling `/models`. The Gateway records the
+application and model, not the individual user.
+
+Ask streams citations and answer text as before. If there are no visible
+excerpts within the prompt budget, Ask reports that it cannot answer without
+calling the model. Disconnecting the Web component disables the AI features
+but leaves ordinary search available. Keep the mode set when disconnecting:
+unsetting it selects the existing Chat Completions integration through
+`KNOWLEDGE_LLM_URL`, independently of the Web connection.
+
 From the repository root:
 
 ```sh

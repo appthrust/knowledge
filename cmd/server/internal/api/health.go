@@ -43,9 +43,14 @@ func (a *API) recordHealth(pattern string, body any, err error) {
 			class = apphealth.ReasonUpstreamUnavailable
 		}
 	}
-	if stream, ok := body.(streamed); ok && stream.failed {
-		outcomes.Record(false, apphealth.ReasonUpstreamUnavailable)
-		return
+	if stream, ok := body.(streamed); ok {
+		if stream.noEvidence {
+			return
+		}
+		if stream.failed {
+			outcomes.Record(false, apphealth.ReasonUpstreamUnavailable)
+			return
+		}
 	}
 	outcomes.Record(err == nil, class)
 }

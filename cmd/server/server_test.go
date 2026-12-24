@@ -39,12 +39,46 @@ func cleanEnv(t *testing.T) {
 	for _, key := range []string{"KNOWLEDGE_DATABASE_URL", "DATABASE_URL", "PLATFORM_OIDC_ISSUER", "PLATFORM_OIDC_ISSUER_CA_PEM", "KNOWLEDGE_OIDC_AUDIENCES", "PLATFORM_ACCESS_ISSUER", "KNOWLEDGE_ACCESS_AUDIENCE", "KNOWLEDGE_PUBLIC_URL", "KNOWLEDGE_DEV_SEED", "KNOWLEDGE_EMBEDDING_PROVIDER"} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("KNOWLEDGE_LLM_MODE", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("KNOWLEDGE_NOTION_TOKEN", "")
 	t.Setenv("KNOWLEDGE_ESA_TOKEN", "")
 	for _, key := range []string{"KNOWLEDGE_OPENAI_API_KEY", "KNOWLEDGE_EMBEDDING_URL", "KNOWLEDGE_EMBEDDING_BASE_URL", "KNOWLEDGE_EMBEDDING_MODEL", "KNOWLEDGE_EMBEDDING_API_KEY", "KNOWLEDGE_EMBEDDING_DIMENSIONS", "KNOWLEDGE_EMBEDDING_QUERY_TEMPLATE", "KNOWLEDGE_EMBEDDING_DOCUMENT_TEMPLATE", "KNOWLEDGE_LLM_URL", "KNOWLEDGE_LLM_MODEL"} {
 		t.Setenv(key, "")
 	}
 }
+
+func TestResponsesRequiresOIDCAndKeepsCredentialsPrivate(t *testing.T) {
+	cleanEnv(t)
+	t.Setenv("KNOWLEDGE_LLM_MODE", "synthetic-responses")
+	t.Setenv("KNOWLEDGE_LLM_URL", "http://legacy.invalid")
+	t.Setenv("OPENAI_BASE_URL", "https://ai-gateway.aigw-pj-test.svc:9443/v1")
+	t.Setenv("OPENAI_API_KEY", "synthetic-virtual-key")
+	_, err := runtimeOptions("pj-test")
+	require.ErrorContains(t, err, "OIDC issuer")
+	issuer := pgtest.NewOIDCIssuer(t)
+	t.Setenv("PLATFORM_OIDC_ISSUER", issuer.Server.URL)
+	t.Setenv("PLATFORM_OIDC_ISSUER_CA_PEM", issuer.CAPEM)
+	t.Setenv("KNOWLEDGE_OIDC_AUDIENCES", "appthrust-platform-api")
+	for _, connected := range []bool{true, false} {
+		if !connected {
+			t.Setenv("OPENAI_BASE_URL", "")
+			t.Setenv("OPENAI_API_KEY", "")
+		}
+		h, err := newHandler(t.TempDir(), "http://127.0.0.1:1", "pj-test", nil, func() bool { return false })
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/config", nil))
+		require.Equal(t, 200, w.Code)
+		require.NotContains(t, w.Body.String(), "synthetic-virtual-key")
+		require.NotContains(t, w.Body.String(), ".svc:9443")
+		var config struct{ LLM struct{ Configured bool } }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &config))
+		require.Equal(t, connected, config.LLM.Configured)
+	}
+}
+
 func TestUnavailableStoreProbesSPAAndConfig(t *testing.T) {
 	cleanEnv(t)
 	knowledge, cleanup, err := knowledgeHandler("http://127.0.0.1:1", "pj-test")

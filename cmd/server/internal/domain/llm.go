@@ -19,6 +19,7 @@ import (
 type LLM struct {
 	Provider, BaseURL, Model string
 	Client                   *http.Client
+	virtualKey               string
 
 	// Zero values use 300 seconds to receive headers and 30 seconds between
 	// body reads. Stream duration itself is not bounded.
@@ -30,7 +31,15 @@ type LLM struct {
 	promptBudgetRetryAfter time.Time
 }
 
-func LLMFromEnv() (*LLM, error) {
+func LLMFromEnv(projectID string) (*LLM, error) {
+	switch os.Getenv("KNOWLEDGE_LLM_MODE") {
+	case "synthetic-responses":
+		return applicationLLM(projectID)
+	case "":
+		// Existing installations use a caller-authenticated Chat gateway.
+	default:
+		return nil, errors.New("unknown KNOWLEDGE_LLM_MODE")
+	}
 	origin := os.Getenv("KNOWLEDGE_LLM_URL")
 	if origin == "" {
 		return nil, nil
@@ -83,31 +92,33 @@ func (e *PromptBudgetError) Error() string {
 	return fmt.Sprintf("Question and instructions exceed the LLM prompt budget of %d tokens", e.MaxPromptTokens)
 }
 
+// AnswerStream carries the numbered citations to emit before the answer.
+// A nil stream with no error means no usable evidence was found.
+type AnswerStream struct {
+	Body      io.ReadCloser
+	Citations []Hit
+}
+
 // Start validates upstream status before callers commit SSE response headers.
-func (l *LLM) Start(ctx context.Context, authorization, query string, hits []Hit) (*http.Response, error) {
+func (l *LLM) Start(ctx context.Context, authorization, query string, hits []Hit) (*AnswerStream, error) {
+	prompt, count, err := askPrompt(query, hits, l.promptBudget(ctx, authorization))
+	if err != nil {
+		return nil, err
+	}
+	if l.UsesResponses() {
+		if count == 0 {
+			return nil, nil
+		}
+		hits = hits[:count]
+	}
+	// Chat clients continue to receive all retrieved hits, including
+	// those beyond the numbered prefix that fit in the prompt.
 	ctx, cancel := context.WithCancel(ctx)
-	prompt, err := askPrompt(query, hits, l.promptBudget(ctx, authorization))
+	req, err := l.completionRequest(ctx, authorization, askSystemPrompt, prompt, true)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	input := map[string]any{"stream": true, "messages": []map[string]string{
-		{"role": "system", "content": askSystemPrompt},
-		{"role": "user", "content": prompt},
-	}}
-	if l.Model != "" {
-		input["model"] = l.Model
-	}
-	body, _ := json.Marshal(input)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.BaseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	if authorization != "" {
-		req.Header.Set("Authorization", authorization)
-	}
-	req.Header.Set("Content-Type", "application/json")
 	// Preserve the shared transport, redirect policy and non-streaming total
 	// timeout. Only this request uses a client without a whole-body deadline.
 	client := *l.Client
@@ -137,7 +148,7 @@ func (l *LLM) Start(ctx context.Context, authorization, query string, hits []Hit
 		res.Body.Close()
 		return nil, errors.New("LLM response is not an event stream")
 	}
-	return res, nil
+	return &AnswerStream{Body: res.Body, Citations: hits}, nil
 }
 
 // promptBudget discovers a provider capability, not a provider identity. Fully
@@ -146,6 +157,9 @@ func (l *LLM) Start(ctx context.Context, authorization, query string, hits []Hit
 // An explicit model never borrows another model's limit. When the gateway chooses
 // the model, use the smallest candidate budget (including unknowns' default).
 func (l *LLM) promptBudget(ctx context.Context, authorization string) int {
+	if l.UsesResponses() {
+		return defaultMaxPromptTokens
+	}
 	l.promptBudgetMu.Lock()
 	defer l.promptBudgetMu.Unlock()
 	if l.maxPromptTokens > 0 && (l.promptBudgetRetryAfter.IsZero() || time.Now().Before(l.promptBudgetRetryAfter)) {
@@ -226,7 +240,7 @@ func estimatePromptTokens(text string) int {
 	return (promptTokenUnits(text) + 3) / 4
 }
 
-func askPrompt(query string, hits []Hit, budget int) (string, error) {
+func askPrompt(query string, hits []Hit, budget int) (string, int, error) {
 	if budget <= 0 {
 		budget = defaultMaxPromptTokens
 	}
@@ -234,10 +248,10 @@ func askPrompt(query string, hits []Hit, budget int) (string, error) {
 	// tokenizer overhead. Keep the question intact or reject it before sending.
 	contextBudget := budget - ((budget-1)/10 + 1) - estimatePromptTokens(askSystemPrompt) - estimatePromptTokens("Excerpts:\n\nQuestion: "+query)
 	if contextBudget < 0 {
-		return "", &PromptBudgetError{MaxPromptTokens: budget}
+		return "", 0, &PromptBudgetError{MaxPromptTokens: budget}
 	}
 	var context strings.Builder
-	usedUnits := 0
+	usedUnits, count := 0, 0
 	for i, hit := range hits {
 		header := fmt.Sprintf("\n[%d] %s (%s)\n", i+1, hit.Title, hit.URL)
 		headerUnits := promptTokenUnits(header)
@@ -256,6 +270,10 @@ func askPrompt(query string, hits []Hit, budget int) (string, error) {
 			}
 			text = truncatePromptText(text, textBudgetUnits)
 		}
+		if strings.TrimSpace(text) == "" {
+			break
+		}
+		count++
 		context.WriteString(header)
 		context.WriteString(text)
 		context.WriteByte('\n')
@@ -264,7 +282,7 @@ func askPrompt(query string, hits []Hit, budget int) (string, error) {
 		}
 		usedUnits = totalUnits
 	}
-	return "Excerpts:\n" + context.String() + "\nQuestion: " + query, nil
+	return "Excerpts:\n" + context.String() + "\nQuestion: " + query, count, nil
 }
 
 func truncatePromptText(text string, maxUnits int) string {
@@ -366,10 +384,14 @@ func (l *LLM) Rerank(ctx context.Context, authorization, query string, hits []Hi
 	}
 	return ranked, nil
 }
-func StreamTokens(res *http.Response, emit func(string) error) error {
+
+func (l *LLM) StreamTokens(res *AnswerStream, emit func(string) error) error {
 	defer res.Body.Close()
 	scanner := bufio.NewScanner(res.Body)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
+	if l.UsesResponses() {
+		return streamResponses(scanner, emit)
+	}
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data:") {
@@ -415,24 +437,48 @@ func truncateRunes(text string, n int) string {
 	return string(runes[:n])
 }
 
-// chat is one non-streaming completion returning the assistant text.
-func (l *LLM) chat(ctx context.Context, authorization, system, user string) (string, error) {
-	input := map[string]any{"stream": false, "temperature": 0, "messages": []map[string]string{
-		{"role": "system", "content": system},
-		{"role": "user", "content": user},
-	}}
+func (l *LLM) completionRequest(ctx context.Context, authorization, system, user string, stream bool) (*http.Request, error) {
+	path := "/chat/completions"
+	input := map[string]any{"stream": stream}
+	if l.UsesResponses() {
+		path = "/responses"
+		authorization = "Bearer " + l.virtualKey
+		input["store"] = false
+		input["instructions"] = system
+		input["input"] = user
+	} else {
+		input["messages"] = []map[string]string{
+			{"role": "system", "content": system},
+			{"role": "user", "content": user},
+		}
+		if !stream {
+			input["temperature"] = 0
+		}
+	}
 	if l.Model != "" {
 		input["model"] = l.Model
 	}
-	body, _ := json.Marshal(input)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.BaseURL+"/chat/completions", bytes.NewReader(body))
+	body, err := json.Marshal(input)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.BaseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return req, nil
+}
+
+// chat is one non-streaming completion returning the assistant text.
+func (l *LLM) chat(ctx context.Context, authorization, system, user string) (string, error) {
+	req, err := l.completionRequest(ctx, authorization, system, user, false)
+	if err != nil {
+		return "", err
+	}
 	res, err := l.Client.Do(req)
 	if err != nil {
 		return "", errors.New("LLM service unavailable")
@@ -440,6 +486,9 @@ func (l *LLM) chat(ctx context.Context, authorization, system, user string) (str
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return "", llmResponseError(res)
+	}
+	if l.UsesResponses() {
+		return responseText(io.LimitReader(res.Body, 1<<20))
 	}
 	var response struct {
 		Choices []struct {

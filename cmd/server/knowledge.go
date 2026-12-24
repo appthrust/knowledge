@@ -56,9 +56,12 @@ func runtimeOptions(projectID string) (api.Options, error) {
 	if err != nil {
 		return options, err
 	}
-	options.LLM, err = domain.LLMFromEnv()
+	options.LLM, err = domain.LLMFromEnv(projectID)
 	if err != nil {
 		return options, err
+	}
+	if options.LLM != nil && options.LLM.UsesResponses() && os.Getenv("PLATFORM_OIDC_ISSUER") == "" {
+		return options, errors.New("the application AI Gateway requires a configured OIDC issuer")
 	}
 	notionURL, err := domain.ProviderURL(os.Getenv("KNOWLEDGE_NOTION_BASE_URL"), "https://api.notion.com")
 	if err != nil {
@@ -106,6 +109,11 @@ func knowledgeHandler(upstreamURL, projectID string) (*knowledgeRuntime, func(),
 	gatewayHealth := health.RateLimited(health.CheckFunc(func(ctx context.Context) health.Status {
 		if options.LLM == nil {
 			return health.Status{State: apphealth.StateFailing, Reason: apphealth.ReasonDependencyUnavailable, Message: "No AI gateway is configured"}
+		}
+		if options.LLM.UsesResponses() {
+			// Model discovery is not part of the application grant. Use only
+			// observed Ask outcomes; a synthetic inference would incur costs.
+			return health.Status{State: apphealth.StateUnknown, Reason: apphealth.ReasonNoEvidence}
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, options.LLM.BaseURL+"/models", nil)
 		if err != nil {

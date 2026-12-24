@@ -397,7 +397,7 @@ func testAnswerStreamsCitationsTokensAndDone(t *testing.T, model string) {
 	t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 	t.Setenv("KNOWLEDGE_LLM_MODEL", model)
 	var err error
-	options.LLM, err = domain.LLMFromEnv()
+	options.LLM, err = domain.LLMFromEnv(options.ProjectID)
 	require.NoError(t, err)
 	h := New(db, auth, platform, options)
 	w := call(t, h, "POST", "/documents", `{"collection":"manual","title":"Quantum handbook","content":"Quantum retrieval handbook"}`, bearer)
@@ -617,7 +617,7 @@ func TestAnswerUpstreamFailures(t *testing.T) {
 			t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 			t.Setenv("KNOWLEDGE_LLM_MODEL", "test")
 			var err error
-			options.LLM, err = domain.LLMFromEnv()
+			options.LLM, err = domain.LLMFromEnv(options.ProjectID)
 			require.NoError(t, err)
 			h := New(db, auth, platform, options)
 			w := call(t, h, "POST", "/documents", `{"collection":"manual","title":"Quantum handbook","content":"Quantum retrieval handbook"}`, bearer)

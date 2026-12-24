@@ -56,7 +56,7 @@ func TestLLMStreamDefaultDeadlines(t *testing.T) {
 					return
 				}
 				require.NoError(t, err)
-				require.EqualError(t, StreamTokens(res, func(string) error { return nil }), "LLM stream interrupted")
+				require.EqualError(t, llm.StreamTokens(res, func(string) error { return nil }), "LLM stream interrupted")
 				require.Equal(t, 30*time.Second, time.Since(started))
 			})
 		})
@@ -100,7 +100,7 @@ func TestLLMStreamOutlivesNonStreamingDeadline(t *testing.T) {
 	defer upstream.Close()
 	t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 	t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-	llm, err := LLMFromEnv()
+	llm, err := LLMFromEnv("pj-test")
 	require.NoError(t, err)
 	llm.Client.Timeout = totalTimeout
 	llm.streamHeaderTimeout = totalTimeout
@@ -111,7 +111,7 @@ func TestLLMStreamOutlivesNonStreamingDeadline(t *testing.T) {
 	res, err := llm.Start(ctx, "Bearer caller", "question", nil)
 	require.NoError(t, err)
 	var answer strings.Builder
-	err = StreamTokens(res, func(token string) error {
+	err = llm.StreamTokens(res, func(token string) error {
 		answer.WriteString(token)
 		return nil
 	})
@@ -139,7 +139,7 @@ func TestLLMStreamHeaderDeadline(t *testing.T) {
 	defer upstream.Close()
 	t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 	t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-	llm, err := LLMFromEnv()
+	llm, err := LLMFromEnv("pj-test")
 	require.NoError(t, err)
 	llm.streamHeaderTimeout = 50 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -176,7 +176,7 @@ func TestLLMStreamIdleDeadline(t *testing.T) {
 			defer upstream.Close()
 			t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 			t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-			llm, err := LLMFromEnv()
+			llm, err := LLMFromEnv("pj-test")
 			require.NoError(t, err)
 			llm.streamIdleTimeout = 50 * time.Millisecond
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -184,7 +184,7 @@ func TestLLMStreamIdleDeadline(t *testing.T) {
 			res, err := llm.Start(ctx, "Bearer caller", "question", nil)
 			require.NoError(t, err)
 			var tokens []string
-			err = StreamTokens(res, func(token string) error {
+			err = llm.StreamTokens(res, func(token string) error {
 				tokens = append(tokens, token)
 				return nil
 			})
@@ -220,7 +220,7 @@ func TestLLMFromEnv(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("KNOWLEDGE_LLM_URL", tc.url)
 			t.Setenv("KNOWLEDGE_LLM_MODEL", tc.model)
-			llm, err := LLMFromEnv()
+			llm, err := LLMFromEnv("pj-test")
 			if tc.invalid {
 				require.Error(t, err)
 				require.Nil(t, llm)
@@ -269,14 +269,14 @@ func TestLLMGatewayRequests(t *testing.T) {
 				defer gateway.Close()
 				t.Setenv("KNOWLEDGE_LLM_URL", gateway.URL)
 				t.Setenv("KNOWLEDGE_LLM_MODEL", model)
-				llm, err := LLMFromEnv()
+				llm, err := LLMFromEnv("pj-test")
 				require.NoError(t, err)
 				for _, authorization := range []string{"Bearer first-caller", "Bearer second-caller", ""} {
 					if stream {
 						response, err := llm.Start(context.Background(), authorization, "question", nil)
 						require.NoError(t, err)
 						var answer string
-						require.NoError(t, StreamTokens(response, func(token string) error { answer += token; return nil }))
+						require.NoError(t, llm.StreamTokens(response, func(token string) error { answer += token; return nil }))
 						require.Equal(t, "answer", answer)
 					} else {
 						answer, err := llm.chat(context.Background(), authorization, "system", "question")
@@ -347,13 +347,13 @@ func TestLLMStreamCloseCancelsUpstream(t *testing.T) {
 	defer upstream.Close()
 	t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 	t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-	llm, err := LLMFromEnv()
+	llm, err := LLMFromEnv("pj-test")
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	res, err := llm.Start(ctx, "Bearer caller", "question", nil)
 	require.NoError(t, err)
-	require.NoError(t, StreamTokens(res, func(string) error {
+	require.NoError(t, llm.StreamTokens(res, func(string) error {
 		t.Error("completion marker must not emit a token")
 		return nil
 	}))
@@ -377,7 +377,7 @@ func TestLLMStreamRefusesRedirects(t *testing.T) {
 	defer upstream.Close()
 	t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 	t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-	llm, err := LLMFromEnv()
+	llm, err := LLMFromEnv("pj-test")
 	require.NoError(t, err)
 	res, err := llm.Start(context.Background(), "Bearer caller", "question", nil)
 	require.Nil(t, res)
@@ -397,7 +397,7 @@ func TestLLMNonStreamingBodyDeadline(t *testing.T) {
 			defer upstream.Close()
 			t.Setenv("KNOWLEDGE_LLM_URL", upstream.URL)
 			t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-			llm, err := LLMFromEnv()
+			llm, err := LLMFromEnv("pj-test")
 			require.NoError(t, err)
 			llm.Client.Timeout = 50 * time.Millisecond
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -517,7 +517,7 @@ func TestLLMAskPromptBudget(t *testing.T) {
 					continue
 				}
 				require.NoError(t, err)
-				require.NoError(t, StreamTokens(res, func(string) error { return nil }))
+				require.NoError(t, llm.StreamTokens(res, func(string) error { return nil }))
 				body := <-requests
 				var input struct {
 					Model    string
@@ -676,7 +676,7 @@ func TestLLMAskWorstCaseFits4096Context(t *testing.T) {
 			res, err := llm.Start(context.Background(), "", query, hits)
 			require.NoError(t, err)
 			var answer string
-			require.NoError(t, StreamTokens(res, func(token string) error { answer += token; return nil }))
+			require.NoError(t, llm.StreamTokens(res, func(token string) error { answer += token; return nil }))
 			require.Equal(t, "回答 [1]", answer)
 			messages := <-requests
 			require.Len(t, messages, 2)
@@ -722,7 +722,7 @@ func TestAskPromptCountsHeadersAndRejectsOversizedQuestion(t *testing.T) {
 		{Title: strings.Repeat("題", 3200), Text: "excerpt"},
 		{URL: "https://example.com/" + strings.Repeat("path", 3200), Text: "excerpt"},
 	} {
-		prompt, err := askPrompt("question", []Hit{hit}, 2048)
+		prompt, _, err := askPrompt("question", []Hit{hit}, 2048)
 		require.NoError(t, err)
 		require.Equal(t, "Excerpts:\n\nQuestion: question", prompt, "headers that do not fit must not exceed the budget")
 	}
@@ -731,10 +731,10 @@ func TestAskPromptCountsHeadersAndRejectsOversizedQuestion(t *testing.T) {
 		if effectiveBudget <= 0 {
 			effectiveBudget = 2048
 		}
-		prompt, err := askPrompt("question", []Hit{{Text: strings.Repeat("日本語😀", 800)}}, budget)
+		prompt, _, err := askPrompt("question", []Hit{{Text: strings.Repeat("日本語😀", 800)}}, budget)
 		require.NoError(t, err)
 		require.LessOrEqual(t, estimatePromptTokens(askSystemPrompt)+estimatePromptTokens(prompt)+(effectiveBudget+9)/10, effectiveBudget)
-		_, err = askPrompt(strings.Repeat("問", 4096), nil, budget)
+		_, _, err = askPrompt(strings.Repeat("問", 4096), nil, budget)
 		var budgetError *PromptBudgetError
 		require.ErrorAs(t, err, &budgetError)
 		require.Equal(t, effectiveBudget, budgetError.MaxPromptTokens)
@@ -752,7 +752,7 @@ func TestLLMGatewayDoesNotFollowRedirects(t *testing.T) {
 	defer gateway.Close()
 	t.Setenv("KNOWLEDGE_LLM_URL", gateway.URL)
 	t.Setenv("KNOWLEDGE_LLM_MODEL", "")
-	llm, err := LLMFromEnv()
+	llm, err := LLMFromEnv("pj-test")
 	require.NoError(t, err)
 	_, streamErr := llm.Start(context.Background(), "Bearer caller", "question", nil)
 	_, chatErr := llm.chat(context.Background(), "Bearer caller", "system", "question")
